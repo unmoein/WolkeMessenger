@@ -1,0 +1,15 @@
+{
+  "name": "wolke-abri",
+  "version": "1.0.0",
+  "description": "wolke(Abri) — Lightweight self-hosted text messenger with local SQLite database, username/password auth, direct messages to the owner, and an owner-only broadcast channel.",
+  "private": true,
+  "type": "commonjs",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server.js",
+    "dev": "node --disable-warning=ExperimentalWarning --watch server.js"
+  }
+}

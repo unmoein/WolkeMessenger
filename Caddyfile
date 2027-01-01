@@ -1,0 +1,9 @@
+# Replace chat.yourdomain.com with your actual domain.
+# Caddy automatically obtains and renews HTTPS certificates from Let's Encrypt.
+
+chat.yourdomain.com {
+    reverse_proxy 127.0.0.1:3000 {
+        # Keep Server-Sent Events (SSE) streaming instantly without buffering
+        flush_interval -1
+    }
+}

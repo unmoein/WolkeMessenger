@@ -10,95 +10,65 @@ A tiny, zero-dependency, cloud-themed text messenger designed to run on your own
 - **Text-only** — no photo or video uploads, keeping disk usage, bandwidth, and attack surface minimal.
 - **Real-time updates** — instant delivery, presence dots, unread badges, and read receipts (`✓` / `✓✓`) via Server-Sent Events (SSE).
 - **Active sessions** — users can view and revoke signed-in devices.
-- **Local database** — single SQLite file at `./data/messenger.db` (zero external database or cloud services required).
+- **Local database** — single SQLite file at `/opt/wolke-abri/data/messenger.db` (zero external database or cloud services required).
 
-## Quick local run (Node.js 22+)
+---
+
+## One-Command Ubuntu Server Install (Recommended)
+
+Point your domain's DNS **`A` record** (e.g. `chat.yourdomain.com`) to your Ubuntu server's IPv4 address, SSH into your server, and run:
+
+```bash
+git clone https://github.com/unmoein/WolkeMessenger.git
+cd WolkeMessenger
+sudo bash install-ubuntu.sh
+```
+
+The installer asks for your domain, Let's Encrypt email, owner username/password, and channel name, then automatically:
+1. Installs **Node.js 22**, **SQLite**, **Nginx**, and **Certbot**.
+2. Creates the `wolke` system user and installs the app into `/opt/wolke-abri`.
+3. Generates `/opt/wolke-abri/.env` with locked-down permissions (`chmod 600`).
+4. Installs and starts the `wolke-abri` `systemd` service (auto-restarts on crashes and reboots).
+5. Configures **Nginx** + **Certbot** so your site is served live over **HTTPS on port 443** (`https://chat.yourdomain.com`) with automatic SSL renewal and unbuffered real-time SSE streaming.
+
+### Updating later
+Pull the latest code and re-run the installer — it preserves your local SQLite database and asks if you want to keep your `.env`:
+
+```bash
+cd WolkeMessenger
+git pull
+sudo bash install-ubuntu.sh
+```
+
+### Useful commands on Ubuntu
+```bash
+# View live logs
+sudo journalctl -u wolke-abri -f
+
+# Restart the app
+sudo systemctl restart wolke-abri
+
+# Live backup of your SQLite database (safe while running)
+sudo sqlite3 /opt/wolke-abri/data/messenger.db ".backup '/var/backups/wolke-abri-$(date +%F).db'"
+```
+
+---
+
+## Local development (Node.js 22+)
 
 Zero `npm install` needed — uses Node.js 22 built-in `node:sqlite`, `node:http`, and `node:crypto`.
 
 ```bash
 cp .env.example .env
-# For local HTTP testing without HTTPS, set NODE_ENV=development and TRUST_PROXY=false in .env
+# For local HTTP without HTTPS, set NODE_ENV=development and TRUST_PROXY=false in .env
 npm start
 ```
 
 Open `http://127.0.0.1:3000`.
 
-## Deploy on Ubuntu Server (Step-by-step)
+## Docker (optional)
 
-### 1. Point your domain DNS
-Create an `A` record for your domain (e.g. `chat.yourdomain.com`) pointing to your Ubuntu server's public IPv4 address.
-
-### 2. Install Node.js 22 and Caddy on Ubuntu
 ```bash
-sudo apt update && sudo apt install -y curl gnupg ca-certificates
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
-sudo apt install -y nodejs
-node -v   # should be v22.x
-
-# Install Caddy (automatic Let's Encrypt HTTPS)
-sudo apt install -y debian-keyring debian-archive-keyring apt-transport-https
-curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list
-sudo apt update && sudo apt install -y caddy
-```
-
-### 3. Copy the app onto your server
-```bash
-sudo useradd --system --home /opt/wolke-abri --shell /usr/sbin/nologin wolke
-sudo mkdir -p /opt/wolke-abri/data
-# Upload this folder (e.g. via scp, rsync, or git clone) into /opt/wolke-abri
-```
-
-### 4. Configure `.env`
-```bash
-cd /opt/wolke-abri
-sudo cp .env.example .env
-sudo nano .env
-```
-Set your own `ADMIN_USERNAME`, strong `ADMIN_PASSWORD`, and `CHANNEL_NAME`, and keep:
-```env
-HOST=127.0.0.1
-PORT=3000
-TRUST_PROXY=true
-NODE_ENV=production
-```
-Lock down permissions:
-```bash
-sudo chown -R wolke:wolke /opt/wolke-abri
-sudo chmod 600 /opt/wolke-abri/.env
-```
-
-### 5. Run with systemd (auto-starts on reboot)
-```bash
-sudo cp /opt/wolke-abri/deploy/wolke-abri.service /etc/systemd/system/wolke-abri.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now wolke-abri
-sudo systemctl status wolke-abri
-```
-
-### 6. Configure Caddy for HTTPS on your domain
-Edit `/etc/caddy/Caddyfile`:
-```caddyfile
-chat.yourdomain.com {
-    reverse_proxy 127.0.0.1:3000 {
-        flush_interval -1
-    }
-}
-```
-Reload Caddy and open HTTP/HTTPS ports in UFW:
-```bash
-sudo systemctl reload caddy
-sudo ufw allow OpenSSH
-sudo ufw allow 80/tcp
-sudo ufw allow 443/tcp
-sudo ufw enable
-```
-
-Visit `https://chat.yourdomain.com`!
-
-### Backups
-Your entire database lives in `/opt/wolke-abri/data/messenger.db`. Back it up safely (while the app is running) with SQLite's online backup or `sqlite3`:
-```bash
-sqlite3 /opt/wolke-abri/data/messenger.db ".backup '/var/backups/wolke-abri-$(date +%F).db'"
+cp .env.example .env
+docker compose up -d --build
 ```

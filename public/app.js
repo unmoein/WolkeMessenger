@@ -12,6 +12,9 @@
     '#287c8c': 'avatar-c7',
   };
 
+  const MAX_MESSAGE_LENGTH = 4000;
+  const BASE_TITLE = 'wolke(Abri) — Private Cloud Messenger';
+
   const state = {
     authMode: 'login',
     user: null,
@@ -20,11 +23,19 @@
     threads: [],
     activeView: { type: 'channel' }, // { type: 'channel' } | { type: 'dm', peerUserId }
     channelMessages: [],
+    channelHasMore: false,
     dmMessages: new Map(), // peerUserId -> Message[]
+    dmHasMore: new Map(), // peerUserId -> boolean
+    loadingOlder: false,
     editingChannelMsg: null,
     eventSource: null,
     searchQuery: '',
     onlineSet: new Set(),
+    pendingDeleteKey: null,
+    pendingDeleteTimer: null,
+    lastSessionProbeAt: 0,
+    renderedMsgViewKey: '',
+    renderedMsgIds: new Set(),
   };
 
   const els = {
@@ -37,6 +48,7 @@
     tabRegister: document.getElementById('tab-register'),
     authForm: document.getElementById('auth-form'),
     authUsername: document.getElementById('auth-username'),
+    authHint: document.getElementById('auth-hint'),
     authPassword: document.getElementById('auth-password'),
     togglePwdVis: document.getElementById('toggle-password-vis'),
     authError: document.getElementById('auth-error'),
@@ -61,6 +73,8 @@
     editChannelBtn: document.getElementById('edit-channel-btn'),
     channelBanner: document.getElementById('channel-banner'),
     messagesScroll: document.getElementById('messages-scroll'),
+    loadOlderWrap: document.getElementById('load-older-wrap'),
+    loadOlderBtn: document.getElementById('load-older-btn'),
     messagesContainer: document.getElementById('messages-container'),
     scrollBottomBtn: document.getElementById('scroll-bottom-btn'),
     editBar: document.getElementById('edit-bar'),
@@ -71,10 +85,12 @@
     jumpToDmBtn: document.getElementById('jump-to-dm-btn'),
     composerForm: document.getElementById('composer-form'),
     composerInput: document.getElementById('composer-input'),
+    charCounter: document.getElementById('char-counter'),
     sendBtn: document.getElementById('send-btn'),
 
     sessionsModal: document.getElementById('sessions-modal'),
     accountSummary: document.getElementById('account-summary'),
+    revokeOthersBtn: document.getElementById('revoke-others-btn'),
     sessionsList: document.getElementById('sessions-list'),
 
     channelModal: document.getElementById('channel-modal'),
@@ -121,6 +137,30 @@
   }
 
   /* ---------- Helpers ---------- */
+
+  function isMobileViewport() {
+    return window.matchMedia && window.matchMedia('(max-width: 780px)').matches;
+  }
+
+  function isConversationVisible() {
+    if (!state.user || document.hidden) return false;
+    if (isMobileViewport() && !els.appView.classList.contains('mobile-chat-open')) {
+      return false;
+    }
+    return true;
+  }
+
+  function updateDocumentTitle() {
+    if (!state.user || !state.channel) {
+      document.title = BASE_TITLE;
+      return;
+    }
+    let total = state.channel.unreadCount || 0;
+    for (const t of state.threads) {
+      total += t.unreadCount || 0;
+    }
+    document.title = total > 0 ? `(${total}) wolke(Abri)` : BASE_TITLE;
+  }
 
   function toast(message) {
     const el = document.createElement('div');
@@ -244,10 +284,30 @@
     els.scrollBottomBtn.classList.add('hidden');
   }
 
+  function updateCharCounter() {
+    const len = els.composerInput.value.length;
+    if (len >= 3200) {
+      els.charCounter.textContent = `${len} / ${MAX_MESSAGE_LENGTH}`;
+      els.charCounter.classList.remove('hidden');
+      els.charCounter.classList.toggle('near-limit', len >= 3800);
+    } else {
+      els.charCounter.classList.add('hidden');
+    }
+  }
+
   function autoResizeComposer() {
     const ta = els.composerInput;
     ta.style.height = 'auto';
     ta.style.height = `${Math.min(ta.scrollHeight, 150)}px`;
+    updateCharCounter();
+  }
+
+  function clearPendingDelete() {
+    state.pendingDeleteKey = null;
+    if (state.pendingDeleteTimer) {
+      clearTimeout(state.pendingDeleteTimer);
+      state.pendingDeleteTimer = null;
+    }
   }
 
   /* ---------- Auth Screen ---------- */
@@ -259,6 +319,7 @@
     els.tabRegister.classList.toggle('active', isRegister);
     els.tabLogin.setAttribute('aria-selected', String(!isRegister));
     els.tabRegister.setAttribute('aria-selected', String(isRegister));
+    els.authHint.classList.toggle('hidden', !isRegister);
     els.authSubmit.textContent = isRegister ? 'Create account' : 'Sign in';
     els.authPassword.setAttribute(
       'autocomplete',
@@ -269,11 +330,18 @@
 
   function showAuthView() {
     closeRealtime();
+    clearPendingDelete();
     state.user = null;
     state.channelMessages = [];
+    state.channelHasMore = false;
     state.dmMessages.clear();
+    state.dmHasMore.clear();
+    state.renderedMsgViewKey = '';
+    state.renderedMsgIds.clear();
+    document.title = BASE_TITLE;
     els.loadingScreen.classList.add('hidden');
     els.appView.classList.add('hidden');
+    els.appView.classList.remove('mobile-chat-open');
     els.authView.classList.remove('hidden');
     els.authPassword.value = '';
     els.authUsername.focus();
@@ -309,7 +377,7 @@
 
   /* ---------- App Initialization & Realtime ---------- */
 
-  async function enterApp(bootstrapData) {
+  function hydrateBootstrap(bootstrapData) {
     state.user = bootstrapData.user;
     state.owner = bootstrapData.owner;
     state.channel = bootstrapData.channel;
@@ -320,6 +388,10 @@
         state.onlineSet.add(state.user.role === 'admin' ? t.peerUserId : state.owner.id);
       }
     }
+  }
+
+  async function enterApp(bootstrapData) {
+    hydrateBootstrap(bootstrapData);
 
     // Update profile footer
     els.meAvatar.className = `avatar avatar-sm ${avatarClass(state.user.avatarColor)}`;
@@ -340,6 +412,156 @@
     connectRealtime();
   }
 
+  async function resyncAfterReconnect() {
+    if (!state.user) return;
+    try {
+      const data = await api('/api/bootstrap');
+      if (!data || data.authenticated === false) {
+        showAuthView();
+        return;
+      }
+      hydrateBootstrap(data);
+      renderSidebar();
+      renderHeader();
+      if (state.activeView.type === 'channel') {
+        const page = await api('/api/channel/messages');
+        state.channelMessages = page.messages || [];
+        state.channelHasMore = Boolean(page.hasMore);
+        renderMessages();
+        markActiveConversationReadIfVisible();
+      } else {
+        const peerId = state.activeView.peerUserId;
+        const page = await api(`/api/dm/${peerId}/messages`);
+        state.dmMessages.set(peerId, page.messages || []);
+        state.dmHasMore.set(peerId, Boolean(page.hasMore));
+        renderMessages();
+        markActiveConversationReadIfVisible();
+      }
+    } catch {
+      // ignore transient reconnect sync errors
+    }
+  }
+
+  function applyChannelMessage(msg) {
+    const alreadyExists = state.channelMessages.some((m) => m.id === msg.id);
+    if (!alreadyExists) {
+      state.channelMessages.push(msg);
+      state.channelMessages.sort((a, b) => a.id - b.id);
+    }
+    state.channel.lastMessage = {
+      id: msg.id,
+      body: msg.body,
+      createdAt: msg.createdAt,
+      authorUsername: msg.authorUsername,
+    };
+
+    const viewingChannel = state.activeView.type === 'channel';
+    const visibleChannel = viewingChannel && isConversationVisible();
+    const isMine = msg.authorId === state.user.id;
+
+    if (viewingChannel) {
+      const shouldScroll = isNearBottom() || isMine;
+      renderMessages();
+      if (shouldScroll) scrollToBottom();
+      else els.scrollBottomBtn.classList.remove('hidden');
+    }
+
+    if (visibleChannel || isMine) {
+      state.channel.unreadCount = 0;
+      state.channel.lastReadMessageId = Math.max(state.channel.lastReadMessageId || 0, msg.id);
+      if (visibleChannel && !isMine) {
+        api('/api/channel/read', { method: 'POST', body: { messageId: msg.id } }).catch(() => {});
+      }
+    } else if (!alreadyExists) {
+      state.channel.unreadCount = (state.channel.unreadCount || 0) + 1;
+    }
+    renderSidebar();
+  }
+
+  function applyDmMessage(msg) {
+    let list = state.dmMessages.get(msg.peerUserId);
+    let alreadyExists = false;
+    if (list) {
+      alreadyExists = list.some((m) => m.id === msg.id);
+      if (!alreadyExists) {
+        list.push(msg);
+        list.sort((a, b) => a.id - b.id);
+      }
+    }
+
+    let thread = state.threads.find((t) => t.peerUserId === msg.peerUserId);
+    if (!thread && state.user.role === 'admin') {
+      thread = {
+        peerUserId: msg.peerUserId,
+        username: msg.senderUsername,
+        avatarColor: '#2b7bb9',
+        online: state.onlineSet.has(msg.peerUserId),
+        unreadCount: 0,
+        lastMessage: null,
+      };
+      state.threads.unshift(thread);
+    }
+
+    const hadLastId = thread && thread.lastMessage ? thread.lastMessage.id : 0;
+    const isNewMessage = !alreadyExists && msg.id > hadLastId;
+
+    if (thread && (!thread.lastMessage || msg.id >= thread.lastMessage.id)) {
+      thread.lastMessage = {
+        id: msg.id,
+        body: msg.body,
+        createdAt: msg.createdAt,
+        senderId: msg.senderId,
+      };
+    }
+
+    const isActive =
+      state.activeView.type === 'dm' && state.activeView.peerUserId === msg.peerUserId;
+    const isVisible = isActive && isConversationVisible();
+    const isMine = msg.senderId === state.user.id;
+
+    if (isActive) {
+      const shouldScroll = isNearBottom() || isMine;
+      renderMessages();
+      if (shouldScroll) scrollToBottom();
+      else els.scrollBottomBtn.classList.remove('hidden');
+    }
+
+    if (isVisible) {
+      if (!isMine) {
+        api(`/api/dm/${msg.peerUserId}/read`, { method: 'POST' }).catch(() => {});
+      }
+      if (thread) thread.unreadCount = 0;
+    } else if (!isMine && isNewMessage && thread) {
+      thread.unreadCount = (thread.unreadCount || 0) + 1;
+    }
+
+    sortThreads();
+    renderSidebar();
+  }
+
+  function markActiveConversationReadIfVisible() {
+    if (!isConversationVisible()) return;
+    if (state.activeView.type === 'channel') {
+      const last = state.channelMessages[state.channelMessages.length - 1];
+      if (last && state.channel.unreadCount > 0) {
+        state.channel.unreadCount = 0;
+        state.channel.lastReadMessageId = Math.max(state.channel.lastReadMessageId || 0, last.id);
+        renderSidebar();
+        api('/api/channel/read', { method: 'POST', body: { messageId: last.id } }).catch(() => {});
+      }
+    } else {
+      const peerId = state.activeView.peerUserId;
+      const thread = state.threads.find((t) => t.peerUserId === peerId);
+      const list = state.dmMessages.get(peerId) || [];
+      const hasUnreadIncoming = list.some((m) => m.senderId !== state.user.id && !m.readAt);
+      if ((thread && thread.unreadCount > 0) || hasUnreadIncoming) {
+        if (thread) thread.unreadCount = 0;
+        renderSidebar();
+        api(`/api/dm/${peerId}/read`, { method: 'POST' }).catch(() => {});
+      }
+    }
+  }
+
   function closeRealtime() {
     if (state.eventSource) {
       state.eventSource.close();
@@ -349,17 +571,34 @@
 
   function connectRealtime() {
     closeRealtime();
+    let hasConnectedOnce = false;
     const es = new EventSource('/api/events');
     state.eventSource = es;
 
     es.addEventListener('connected', () => {
       els.connStatus.classList.remove('reconnecting');
       els.connText.textContent = 'Live';
+      if (hasConnectedOnce) {
+        resyncAfterReconnect();
+      }
+      hasConnectedOnce = true;
     });
 
     es.onerror = () => {
       els.connStatus.classList.add('reconnecting');
       els.connText.textContent = 'Reconnecting…';
+      const now = Date.now();
+      if (now - state.lastSessionProbeAt > 5000) {
+        state.lastSessionProbeAt = now;
+        api('/api/bootstrap')
+          .then((data) => {
+            if (data && data.authenticated === false) {
+              toast('Your session expired. Please sign in again.');
+              showAuthView();
+            }
+          })
+          .catch(() => {});
+      }
     };
 
     es.addEventListener('session:revoked', () => {
@@ -375,26 +614,16 @@
     });
 
     es.addEventListener('channel:message', (ev) => {
-      const msg = JSON.parse(ev.data);
-      if (!state.channelMessages.some((m) => m.id === msg.id)) {
-        state.channelMessages.push(msg);
-      }
-      state.channel.lastMessage = {
-        id: msg.id,
-        body: msg.body,
-        createdAt: msg.createdAt,
-        authorUsername: msg.authorUsername,
-      };
-      if (state.activeView.type === 'channel') {
-        const shouldScroll = isNearBottom() || msg.authorId === state.user.id;
-        renderMessages();
-        if (shouldScroll) scrollToBottom();
-        else els.scrollBottomBtn.classList.remove('hidden');
-        state.channel.unreadCount = 0;
-        api('/api/channel/read', { method: 'POST', body: { messageId: msg.id } }).catch(() => {});
-      } else {
-        state.channel.unreadCount = (state.channel.unreadCount || 0) + 1;
-      }
+      applyChannelMessage(JSON.parse(ev.data));
+    });
+
+    es.addEventListener('channel:read', (ev) => {
+      const { lastReadMessageId } = JSON.parse(ev.data);
+      state.channel.lastReadMessageId = Math.max(
+        state.channel.lastReadMessageId || 0,
+        lastReadMessageId || 0
+      );
+      state.channel.unreadCount = 0;
       renderSidebar();
     });
 
@@ -410,10 +639,12 @@
     });
 
     es.addEventListener('channel:message:deleted', (ev) => {
-      const { id } = JSON.parse(ev.data);
+      const { id, lastMessage } = JSON.parse(ev.data);
       state.channelMessages = state.channelMessages.filter((m) => m.id !== id);
       if (state.editingChannelMsg && state.editingChannelMsg.id === id) cancelEdit();
-      if (state.channel.lastMessage && state.channel.lastMessage.id === id) {
+      if (lastMessage !== undefined) {
+        state.channel.lastMessage = lastMessage;
+      } else if (state.channel.lastMessage && state.channel.lastMessage.id === id) {
         const prev = state.channelMessages[state.channelMessages.length - 1];
         state.channel.lastMessage = prev
           ? {
@@ -423,6 +654,12 @@
               authorUsername: prev.authorUsername,
             }
           : null;
+      }
+      if (
+        state.channel.unreadCount > 0 &&
+        id > (state.channel.lastReadMessageId || 0)
+      ) {
+        state.channel.unreadCount = Math.max(0, state.channel.unreadCount - 1);
       }
       renderSidebar();
       if (state.activeView.type === 'channel') renderMessages();
@@ -446,52 +683,7 @@
     });
 
     es.addEventListener('dm:message', (ev) => {
-      const msg = JSON.parse(ev.data);
-      let list = state.dmMessages.get(msg.peerUserId);
-      if (list) {
-        if (!list.some((m) => m.id === msg.id)) list.push(msg);
-      }
-
-      let thread = state.threads.find((t) => t.peerUserId === msg.peerUserId);
-      if (!thread && state.user.role === 'admin') {
-        thread = {
-          peerUserId: msg.peerUserId,
-          username: msg.senderUsername,
-          avatarColor: '#2b7bb9',
-          online: state.onlineSet.has(msg.peerUserId),
-          unreadCount: 0,
-          lastMessage: null,
-        };
-        state.threads.unshift(thread);
-      }
-      if (thread) {
-        thread.lastMessage = {
-          id: msg.id,
-          body: msg.body,
-          createdAt: msg.createdAt,
-          senderId: msg.senderId,
-        };
-      }
-
-      const isActive =
-        state.activeView.type === 'dm' && state.activeView.peerUserId === msg.peerUserId;
-      const isMine = msg.senderId === state.user.id;
-
-      if (isActive) {
-        const shouldScroll = isNearBottom() || isMine;
-        renderMessages();
-        if (shouldScroll) scrollToBottom();
-        else els.scrollBottomBtn.classList.remove('hidden');
-        if (!isMine) {
-          api(`/api/dm/${msg.peerUserId}/read`, { method: 'POST' }).catch(() => {});
-        }
-        if (thread) thread.unreadCount = 0;
-      } else if (!isMine && thread) {
-        thread.unreadCount = (thread.unreadCount || 0) + 1;
-      }
-
-      sortThreads();
-      renderSidebar();
+      applyDmMessage(JSON.parse(ev.data));
     });
 
     es.addEventListener('dm:read', (ev) => {
@@ -504,20 +696,32 @@
           }
         }
       }
+      if (readerId === state.user.id) {
+        const thread = state.threads.find((t) => t.peerUserId === peerUserId);
+        if (thread && thread.unreadCount > 0) {
+          thread.unreadCount = 0;
+          renderSidebar();
+        }
+      }
       if (state.activeView.type === 'dm' && state.activeView.peerUserId === peerUserId) {
         renderMessages();
       }
     });
 
     es.addEventListener('dm:message:deleted', (ev) => {
-      const { id, peerUserId } = JSON.parse(ev.data);
+      const { id, peerUserId, lastMessage, unreadCount } = JSON.parse(ev.data);
       const list = state.dmMessages.get(peerUserId);
       if (list) {
         const next = list.filter((m) => m.id !== id);
         state.dmMessages.set(peerUserId, next);
-        const thread = state.threads.find((t) => t.peerUserId === peerUserId);
-        if (thread && thread.lastMessage && thread.lastMessage.id === id) {
-          const prev = next[next.length - 1];
+      }
+      const thread = state.threads.find((t) => t.peerUserId === peerUserId);
+      if (thread) {
+        if (lastMessage !== undefined) {
+          thread.lastMessage = lastMessage;
+        } else if (thread.lastMessage && thread.lastMessage.id === id) {
+          const cur = state.dmMessages.get(peerUserId) || [];
+          const prev = cur[cur.length - 1];
           thread.lastMessage = prev
             ? {
                 id: prev.id,
@@ -527,7 +731,11 @@
               }
             : null;
         }
+        if (typeof unreadCount === 'number') {
+          thread.unreadCount = unreadCount;
+        }
       }
+      sortThreads();
       renderSidebar();
       if (state.activeView.type === 'dm' && state.activeView.peerUserId === peerUserId) {
         renderMessages();
@@ -607,6 +815,7 @@
         ? 'No matching users.'
         : 'People who create an account will appear here.';
       els.threadList.appendChild(note);
+      updateDocumentTitle();
       return;
     }
 
@@ -672,12 +881,15 @@
       row.append(avatar, body);
       els.threadList.appendChild(row);
     }
+
+    updateDocumentTitle();
   }
 
   /* ---------- Conversation Selection & Header ---------- */
 
   async function selectChannel(openMobilePane = true) {
-    cancelEdit();
+    cancelEdit(false);
+    clearPendingDelete();
     state.activeView = { type: 'channel' };
     if (openMobilePane) els.appView.classList.add('mobile-chat-open');
     renderSidebar();
@@ -687,17 +899,11 @@
     try {
       const data = await api('/api/channel/messages');
       state.channelMessages = data.messages || [];
+      state.channelHasMore = Boolean(data.hasMore);
       if (state.activeView.type === 'channel') {
         renderMessages();
         scrollToBottom(true);
-        const last = state.channelMessages[state.channelMessages.length - 1];
-        if (last && state.channel.unreadCount > 0) {
-          state.channel.unreadCount = 0;
-          renderSidebar();
-          api('/api/channel/read', { method: 'POST', body: { messageId: last.id } }).catch(
-            () => {}
-          );
-        }
+        markActiveConversationReadIfVisible();
       }
     } catch (err) {
       toast(err.message);
@@ -705,7 +911,8 @@
   }
 
   async function selectDm(peerUserId, openMobilePane = true) {
-    cancelEdit();
+    cancelEdit(false);
+    clearPendingDelete();
     state.activeView = { type: 'dm', peerUserId };
     if (openMobilePane) els.appView.classList.add('mobile-chat-open');
     renderSidebar();
@@ -715,18 +922,72 @@
     try {
       const data = await api(`/api/dm/${peerUserId}/messages`);
       state.dmMessages.set(peerUserId, data.messages || []);
+      state.dmHasMore.set(peerUserId, Boolean(data.hasMore));
       if (state.activeView.type === 'dm' && state.activeView.peerUserId === peerUserId) {
         renderMessages();
         scrollToBottom(true);
-        const thread = state.threads.find((t) => t.peerUserId === peerUserId);
-        if (thread && thread.unreadCount > 0) {
-          thread.unreadCount = 0;
-          renderSidebar();
-        }
-        api(`/api/dm/${peerUserId}/read`, { method: 'POST' }).catch(() => {});
+        markActiveConversationReadIfVisible();
       }
     } catch (err) {
       toast(err.message);
+    }
+  }
+
+  async function loadOlderMessages() {
+    if (state.loadingOlder) return;
+    const isChannel = state.activeView.type === 'channel';
+    const currentList = isChannel
+      ? state.channelMessages
+      : state.dmMessages.get(state.activeView.peerUserId) || [];
+    if (currentList.length === 0) return;
+
+    const oldestId = currentList[0].id;
+    state.loadingOlder = true;
+    els.loadOlderBtn.disabled = true;
+    els.loadOlderBtn.textContent = 'Loading…';
+
+    const scrollEl = els.messagesScroll;
+    const prevScrollHeight = scrollEl.scrollHeight;
+    const prevScrollTop = scrollEl.scrollTop;
+
+    try {
+      if (isChannel) {
+        const data = await api(`/api/channel/messages?before=${oldestId}`);
+        const older = data.messages || [];
+        const existingIds = new Set(state.channelMessages.map((m) => m.id));
+        const uniqueOlder = older.filter((m) => !existingIds.has(m.id));
+        for (const m of uniqueOlder) state.renderedMsgIds.add(m.id);
+        state.channelMessages = [...uniqueOlder, ...state.channelMessages];
+        state.channelHasMore = Boolean(data.hasMore);
+        if (state.activeView.type === 'channel') {
+          renderMessages();
+          scrollEl.style.scrollBehavior = 'auto';
+          scrollEl.scrollTop = prevScrollTop + (scrollEl.scrollHeight - prevScrollHeight);
+          scrollEl.style.scrollBehavior = '';
+        }
+      } else {
+        const peerId = state.activeView.peerUserId;
+        const data = await api(`/api/dm/${peerId}/messages?before=${oldestId}`);
+        const older = data.messages || [];
+        const cur = state.dmMessages.get(peerId) || [];
+        const existingIds = new Set(cur.map((m) => m.id));
+        const uniqueOlder = older.filter((m) => !existingIds.has(m.id));
+        for (const m of uniqueOlder) state.renderedMsgIds.add(m.id);
+        state.dmMessages.set(peerId, [...uniqueOlder, ...cur]);
+        state.dmHasMore.set(peerId, Boolean(data.hasMore));
+        if (state.activeView.type === 'dm' && state.activeView.peerUserId === peerId) {
+          renderMessages();
+          scrollEl.style.scrollBehavior = 'auto';
+          scrollEl.scrollTop = prevScrollTop + (scrollEl.scrollHeight - prevScrollHeight);
+          scrollEl.style.scrollBehavior = '';
+        }
+      }
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      state.loadingOlder = false;
+      els.loadOlderBtn.disabled = false;
+      els.loadOlderBtn.textContent = 'Load earlier messages';
     }
   }
 
@@ -786,12 +1047,12 @@
       els.composerInput.placeholder = state.editingChannelMsg
         ? 'Edit channel post…'
         : 'Post an update to your channel…';
-      els.composerInput.focus();
+      if (!isMobileViewport()) els.composerInput.focus();
     } else {
       const thread = state.threads.find((t) => t.peerUserId === state.activeView.peerUserId);
       const who = thread ? thread.username : state.owner.username;
       els.composerInput.placeholder = `Message ${who}…`;
-      els.composerInput.focus();
+      if (!isMobileViewport()) els.composerInput.focus();
     }
   }
 
@@ -802,9 +1063,21 @@
     container.replaceChildren();
 
     const isChannel = state.activeView.type === 'channel';
+    const viewKey = isChannel ? 'channel' : `dm:${state.activeView.peerUserId}`;
+    const isNewView = state.renderedMsgViewKey !== viewKey;
+    if (isNewView) {
+      state.renderedMsgViewKey = viewKey;
+      state.renderedMsgIds.clear();
+    }
+
     const messages = isChannel
       ? state.channelMessages
       : state.dmMessages.get(state.activeView.peerUserId) || [];
+    const hasMore = isChannel
+      ? state.channelHasMore
+      : Boolean(state.dmHasMore.get(state.activeView.peerUserId));
+
+    els.loadOlderWrap.classList.toggle('hidden', !hasMore);
 
     if (messages.length === 0) {
       const empty = document.createElement('div');
@@ -819,9 +1092,15 @@
       const h = document.createElement('h3');
       h.textContent = isChannel ? 'No broadcasts yet' : 'Start the conversation';
       const p = document.createElement('p');
-      p.textContent = isChannel
-        ? 'Updates from the channel owner will drift in here right away.'
-        : 'Messages here are private text notes between you and the owner.';
+      if (isChannel) {
+        p.textContent = 'Updates from the channel owner will drift in here right away.';
+      } else if (state.user.role === 'admin') {
+        const thread = state.threads.find((t) => t.peerUserId === state.activeView.peerUserId);
+        const peerName = thread ? `@${thread.username}` : 'this user';
+        p.textContent = `Private 1-on-1 text chat with ${peerName}. Only you and ${peerName} can see these messages.`;
+      } else {
+        p.textContent = `Messages here are private text notes between you and @${state.owner.username}.`;
+      }
       empty.append(iconWrap, h, p);
       container.appendChild(empty);
       return;
@@ -843,12 +1122,15 @@
 
       const senderId = isChannel ? msg.authorId : msg.senderId;
       const isMine = senderId === state.user.id;
+      const isNewlyArrived = !isNewView && !state.renderedMsgIds.has(msg.id);
+      state.renderedMsgIds.add(msg.id);
       const row = document.createElement('div');
       const gapClass = prevSender !== null && prevSender !== senderId ? ' gap-top' : '';
+      const newClass = isNewlyArrived ? ' msg-new' : '';
       if (isChannel) {
-        row.className = `msg-row channel-post${gapClass}`;
+        row.className = `msg-row channel-post${gapClass}${newClass}`;
       } else {
-        row.className = `msg-row ${isMine ? 'out' : 'in'}${gapClass}`;
+        row.className = `msg-row ${isMine ? 'out' : 'in'}${gapClass}${newClass}`;
       }
       prevSender = senderId;
 
@@ -857,8 +1139,11 @@
         ? state.user.role === 'admin'
         : isMine || state.user.role === 'admin';
 
+      const deleteKey = `${isChannel ? 'ch' : 'dm'}:${msg.id}`;
+      const isConfirming = state.pendingDeleteKey === deleteKey;
+
       const actionsEl = document.createElement('div');
-      actionsEl.className = 'msg-actions';
+      actionsEl.className = `msg-actions${isConfirming ? ' confirming' : ''}`;
       if (canEdit) {
         const editBtn = document.createElement('button');
         editBtn.type = 'button';
@@ -874,13 +1159,23 @@
       if (canDelete) {
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
-        delBtn.className = 'msg-action-btn delete';
-        delBtn.title = 'Delete message';
-        delBtn.setAttribute('aria-label', 'Delete message');
-        delBtn.appendChild(
-          createSvg(['M3 6h18', 'M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6', 'M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2'], 13)
+        delBtn.className = `msg-action-btn delete${isConfirming ? ' confirm-delete' : ''}`;
+        delBtn.title = isConfirming ? 'Click again to delete' : 'Delete message';
+        delBtn.setAttribute(
+          'aria-label',
+          isConfirming ? 'Confirm delete message' : 'Delete message'
         );
-        delBtn.addEventListener('click', () => deleteMessage(msg, isChannel));
+        if (isConfirming) {
+          delBtn.textContent = 'Delete?';
+        } else {
+          delBtn.appendChild(
+            createSvg(
+              ['M3 6h18', 'M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6', 'M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2'],
+              13
+            )
+          );
+        }
+        delBtn.addEventListener('click', () => requestDeleteMessage(msg, isChannel));
         actionsEl.appendChild(delBtn);
       }
 
@@ -904,17 +1199,21 @@
       if (msg.editedAt) {
         const edited = document.createElement('span');
         edited.textContent = 'edited';
+        edited.title = `Edited ${new Date(msg.editedAt).toLocaleString()}`;
         meta.appendChild(edited);
       }
       const time = document.createElement('span');
       time.textContent = formatTime(msg.createdAt);
+      time.title = new Date(msg.createdAt).toLocaleString();
       meta.appendChild(time);
 
       if (!isChannel && isMine) {
         const checks = document.createElement('span');
         checks.className = `msg-checks${msg.readAt ? ' read' : ''}`;
         checks.textContent = msg.readAt ? '✓✓' : '✓';
-        checks.title = msg.readAt ? 'Read' : 'Sent';
+        checks.title = msg.readAt
+          ? `Read ${new Date(msg.readAt).toLocaleString()}`
+          : 'Sent';
         meta.appendChild(checks);
       }
 
@@ -935,6 +1234,7 @@
   /* ---------- Sending, Editing & Deleting ---------- */
 
   function startEdit(msg) {
+    clearPendingDelete();
     state.editingChannelMsg = msg;
     els.editBar.classList.remove('hidden');
     els.editBarPreview.textContent = msg.body;
@@ -944,21 +1244,62 @@
     els.composerInput.focus();
   }
 
-  function cancelEdit() {
+  function cancelEdit(refreshComposer = true) {
+    const wasEditing = Boolean(state.editingChannelMsg);
     state.editingChannelMsg = null;
     els.editBar.classList.add('hidden');
-    if (els.composerInput.value && state.activeView.type === 'channel') {
+    if (wasEditing || (els.composerInput.value && state.activeView.type === 'channel')) {
       els.composerInput.value = '';
       autoResizeComposer();
     }
+    if (refreshComposer && state.user) {
+      renderComposerState();
+    }
+  }
+
+  function requestDeleteMessage(msg, isChannel) {
+    const key = `${isChannel ? 'ch' : 'dm'}:${msg.id}`;
+    if (state.pendingDeleteKey !== key) {
+      clearPendingDelete();
+      state.pendingDeleteKey = key;
+      state.pendingDeleteTimer = setTimeout(() => {
+        clearPendingDelete();
+        renderMessages();
+      }, 3500);
+      renderMessages();
+      return;
+    }
+    clearPendingDelete();
+    deleteMessage(msg, isChannel);
   }
 
   async function deleteMessage(msg, isChannel) {
     try {
       if (isChannel) {
-        await api(`/api/channel/messages/${msg.id}`, { method: 'DELETE' });
+        const res = await api(`/api/channel/messages/${msg.id}`, { method: 'DELETE' });
+        state.channelMessages = state.channelMessages.filter((m) => m.id !== msg.id);
+        if (state.editingChannelMsg && state.editingChannelMsg.id === msg.id) cancelEdit();
+        if (res.lastMessage !== undefined) state.channel.lastMessage = res.lastMessage;
+        renderSidebar();
+        if (state.activeView.type === 'channel') renderMessages();
       } else {
-        await api(`/api/dm/messages/${msg.id}`, { method: 'DELETE' });
+        const res = await api(`/api/dm/messages/${msg.id}`, { method: 'DELETE' });
+        const list = state.dmMessages.get(msg.peerUserId);
+        if (list) {
+          state.dmMessages.set(
+            msg.peerUserId,
+            list.filter((m) => m.id !== msg.id)
+          );
+        }
+        const thread = state.threads.find((t) => t.peerUserId === msg.peerUserId);
+        if (thread && res.lastMessage !== undefined) {
+          thread.lastMessage = res.lastMessage;
+        }
+        sortThreads();
+        renderSidebar();
+        if (state.activeView.type === 'dm' && state.activeView.peerUserId === msg.peerUserId) {
+          renderMessages();
+        }
       }
     } catch (err) {
       toast(err.message);
@@ -975,23 +1316,34 @@
       if (state.activeView.type === 'channel') {
         if (state.editingChannelMsg) {
           const id = state.editingChannelMsg.id;
-          await api(`/api/channel/messages/${id}`, {
+          const res = await api(`/api/channel/messages/${id}`, {
             method: 'PATCH',
             body: { body: text },
           });
+          if (res.message) {
+            const idx = state.channelMessages.findIndex((m) => m.id === res.message.id);
+            if (idx !== -1) state.channelMessages[idx] = res.message;
+            if (state.channel.lastMessage && state.channel.lastMessage.id === res.message.id) {
+              state.channel.lastMessage.body = res.message.body;
+            }
+            renderSidebar();
+            renderMessages();
+          }
           cancelEdit();
           toast('Channel post updated.');
         } else {
-          await api('/api/channel/messages', {
+          const res = await api('/api/channel/messages', {
             method: 'POST',
             body: { body: text },
           });
+          if (res.message) applyChannelMessage(res.message);
         }
       } else {
-        await api(`/api/dm/${state.activeView.peerUserId}/messages`, {
+        const res = await api(`/api/dm/${state.activeView.peerUserId}/messages`, {
           method: 'POST',
           body: { body: text },
         });
+        if (res.message) applyDmMessage(res.message);
       }
       els.composerInput.value = '';
       autoResizeComposer();
@@ -1014,6 +1366,11 @@
     if (el) el.classList.add('hidden');
   }
 
+  function updateRevokeOthersVisibility() {
+    const count = els.sessionsList.querySelectorAll('.session-item').length;
+    els.revokeOthersBtn.classList.toggle('hidden', count <= 1);
+  }
+
   async function openSessionsModal() {
     els.accountSummary.replaceChildren();
     const av = document.createElement('div');
@@ -1029,6 +1386,7 @@
     els.accountSummary.append(av, info);
 
     els.sessionsList.replaceChildren();
+    els.revokeOthersBtn.classList.add('hidden');
     openModal(els.sessionsModal);
 
     try {
@@ -1064,6 +1422,7 @@
               showAuthView();
             } else {
               item.remove();
+              updateRevokeOthersVisibility();
               toast('Session revoked.');
             }
           } catch (err) {
@@ -1074,8 +1433,27 @@
         item.append(meta, revokeBtn);
         els.sessionsList.appendChild(item);
       }
+      updateRevokeOthersVisibility();
     } catch (err) {
       toast(err.message);
+    }
+  }
+
+  async function handleRevokeOtherSessions() {
+    els.revokeOthersBtn.disabled = true;
+    try {
+      const res = await api('/api/sessions/revoke-others', { method: 'POST' });
+      const n = res.revokedCount || 0;
+      toast(
+        n === 1
+          ? 'Signed out 1 other device.'
+          : `Signed out ${n} other devices.`
+      );
+      await openSessionsModal();
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      els.revokeOthersBtn.disabled = false;
     }
   }
 
@@ -1131,10 +1509,8 @@
     els.togglePwdVis.addEventListener('click', () => {
       const isHidden = els.authPassword.type === 'password';
       els.authPassword.type = isHidden ? 'text' : 'password';
-      els.togglePwdVis.setAttribute(
-        'aria-label',
-        isHidden ? 'Hide password' : 'Show password'
-      );
+      els.togglePwdVis.title = isHidden ? 'Hide password' : 'Show password';
+      els.togglePwdVis.setAttribute('aria-pressed', String(isHidden));
     });
 
     els.threadSearch.addEventListener('input', () => {
@@ -1144,8 +1520,10 @@
 
     els.logoutBtn.addEventListener('click', handleLogout);
     els.openSessionsBtn.addEventListener('click', openSessionsModal);
+    els.revokeOthersBtn.addEventListener('click', handleRevokeOtherSessions);
     els.editChannelBtn.addEventListener('click', openChannelModal);
     els.channelForm.addEventListener('submit', handleChannelSave);
+    els.loadOlderBtn.addEventListener('click', loadOlderMessages);
 
     els.mobileBackBtn.addEventListener('click', () => {
       els.appView.classList.remove('mobile-chat-open');
@@ -1157,7 +1535,7 @@
       }
     });
 
-    els.cancelEditBtn.addEventListener('click', cancelEdit);
+    els.cancelEditBtn.addEventListener('click', () => cancelEdit(true));
 
     els.composerForm.addEventListener('submit', handleSend);
     els.composerInput.addEventListener('input', autoResizeComposer);
@@ -1166,7 +1544,7 @@
         e.preventDefault();
         handleSend(e);
       } else if (e.key === 'Escape' && state.editingChannelMsg) {
-        cancelEdit();
+        cancelEdit(true);
       }
     });
 
@@ -1174,6 +1552,23 @@
       els.scrollBottomBtn.classList.toggle('hidden', isNearBottom());
     });
     els.scrollBottomBtn.addEventListener('click', () => scrollToBottom());
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        markActiveConversationReadIfVisible();
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (!els.sessionsModal.classList.contains('hidden')) {
+          closeModal('sessions-modal');
+        }
+        if (!els.channelModal.classList.contains('hidden')) {
+          closeModal('channel-modal');
+        }
+      }
+    });
 
     document.querySelectorAll('.modal-close').forEach((btn) => {
       btn.addEventListener('click', () => closeModal(btn.dataset.close));

@@ -41,14 +41,18 @@ function isSecureRequest(req) {
   return Boolean(req.socket.encrypted);
 }
 
-function setSecurityHeaders(res) {
+function setSecurityHeaders(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self';"
+    "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none';"
   );
+  if (config.isProduction && isSecureRequest(req)) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
 }
 
 function sendJson(res, status, data, extraHeaders = {}) {
@@ -59,6 +63,11 @@ function sendJson(res, status, data, extraHeaders = {}) {
     ...extraHeaders,
   });
   res.end(payload);
+}
+
+function sendRateLimited(res, retryAfterMs, message) {
+  const retrySec = Math.max(1, Math.ceil((retryAfterMs || 1000) / 1000));
+  return sendJson(res, 429, { error: message }, { 'Retry-After': String(retrySec) });
 }
 
 function readJsonBody(req, maxBytes = 32 * 1024) {
@@ -86,18 +95,51 @@ function readJsonBody(req, maxBytes = 32 * 1024) {
   });
 }
 
-function checkSameOrigin(req) {
-  const origin = req.headers.origin;
-  if (!origin) return true;
-  try {
-    const originHost = new URL(origin).host;
-    const reqHost = req.headers['x-forwarded-host'] && config.trustProxy
+function getExpectedHost(req) {
+  const raw =
+    req.headers['x-forwarded-host'] && config.trustProxy
       ? String(req.headers['x-forwarded-host']).split(',')[0].trim()
-      : req.headers.host;
-    return originHost === reqHost;
-  } catch {
+      : String(req.headers.host || '').trim();
+  return raw.toLowerCase();
+}
+
+function checkSameOrigin(req) {
+  const secFetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  if (secFetchSite === 'cross-site') return false;
+
+  // Reject classic HTML form content types on state-changing API calls.
+  const contentType = String(req.headers['content-type'] || '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+  if (
+    contentType === 'application/x-www-form-urlencoded' ||
+    contentType === 'multipart/form-data' ||
+    contentType === 'text/plain'
+  ) {
     return false;
   }
+
+  const expectedHost = getExpectedHost(req);
+  const origin = req.headers.origin;
+  if (origin) {
+    try {
+      return new URL(origin).host.toLowerCase() === expectedHost;
+    } catch {
+      return false;
+    }
+  }
+
+  const referer = req.headers.referer;
+  if (referer) {
+    try {
+      return new URL(referer).host.toLowerCase() === expectedHost;
+    } catch {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 function getAuthenticatedSession(req) {
@@ -229,7 +271,7 @@ async function handleApi(req, res, url) {
   if (pathname === '/api/auth/register' && method === 'POST') {
     const rl = rateLimiter.allow(`register:${ip}`, 12, 10 * 60_000);
     if (!rl.ok) {
-      return sendJson(res, 429, { error: 'Too many signup attempts. Please wait a bit.' });
+      return sendRateLimited(res, rl.retryAfterMs, 'Too many signup attempts. Please wait a bit.');
     }
 
     const body = await readJsonBody(req);
@@ -244,9 +286,11 @@ async function handleApi(req, res, url) {
       return sendJson(res, 409, { error: 'That username is already taken.' });
     }
 
+    const passwordHash = await auth.hashPasswordAsync(pCheck.value);
+
     let user;
     try {
-      user = db.createUser(uCheck.value, auth.hashPassword(pCheck.value));
+      user = db.createUser(uCheck.value, passwordHash);
     } catch {
       return sendJson(res, 409, { error: 'That username is already taken.' });
     }
@@ -272,7 +316,7 @@ async function handleApi(req, res, url) {
   if (pathname === '/api/auth/login' && method === 'POST') {
     const rl = rateLimiter.allow(`login:${ip}`, 25, 10 * 60_000);
     if (!rl.ok) {
-      return sendJson(res, 429, { error: 'Too many login attempts. Please wait a bit.' });
+      return sendRateLimited(res, rl.retryAfterMs, 'Too many login attempts. Please wait a bit.');
     }
 
     const body = await readJsonBody(req);
@@ -284,7 +328,8 @@ async function handleApi(req, res, url) {
     }
 
     const row = db.getUserWithHashByUsername(username);
-    if (!row || !auth.verifyPassword(password, row.password_hash)) {
+    const valid = await auth.verifyPasswordAsync(password, row ? row.password_hash : null);
+    if (!row || !valid) {
       return sendJson(res, 401, { error: 'Invalid username or password.' });
     }
 
@@ -334,6 +379,14 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { sessions: list });
   }
 
+  if (pathname === '/api/sessions/revoke-others' && method === 'POST') {
+    const revokedIds = db.deleteOtherSessions(user.id, sessionId);
+    if (revokedIds.length > 0) {
+      realtime.closeSessions(revokedIds);
+    }
+    return sendJson(res, 200, { ok: true, revokedCount: revokedIds.length });
+  }
+
   const sessionDeleteMatch = pathname.match(/^\/api\/sessions\/([a-f0-9]+)$/);
   if (sessionDeleteMatch && method === 'DELETE') {
     const targetId = sessionDeleteMatch[1];
@@ -356,7 +409,21 @@ async function handleApi(req, res, url) {
     });
     res.write('retry: 3000\n\n');
 
-    const client = { res, userId: user.id, role: user.role, sessionId };
+    const broadcastOffline = () => {
+      if (user.role === 'admin') {
+        realtime.broadcastAll('presence', { userId: user.id, role: 'admin', online: false });
+      } else {
+        realtime.sendToAdmins('presence', { userId: user.id, role: 'user', online: false });
+      }
+    };
+
+    const client = {
+      res,
+      userId: user.id,
+      role: user.role,
+      sessionId,
+      onOffline: broadcastOffline,
+    };
     const becameOnline = realtime.add(client);
     realtime.sendRaw(client, 'connected', { userId: user.id });
 
@@ -368,16 +435,9 @@ async function handleApi(req, res, url) {
       }
     }
 
-    req.on('close', () => {
-      const wentOffline = realtime.remove(client);
-      if (wentOffline) {
-        if (user.role === 'admin') {
-          realtime.broadcastAll('presence', { userId: user.id, role: 'admin', online: false });
-        } else {
-          realtime.sendToAdmins('presence', { userId: user.id, role: 'user', online: false });
-        }
-      }
-    });
+    const cleanup = () => realtime.remove(client);
+    req.on('close', cleanup);
+    res.on('close', cleanup);
     return;
   }
 
@@ -406,16 +466,22 @@ async function handleApi(req, res, url) {
       ? Number.parseInt(searchParams.get('before'), 10)
       : null;
     const limit = searchParams.get('limit') || 80;
-    const messages = db.listChannelMessages({ beforeId, limit });
-    return sendJson(res, 200, { messages });
+    const page = db.listChannelMessages({ beforeId, limit });
+    return sendJson(res, 200, page);
   }
 
   if (pathname === '/api/channel/messages' && method === 'POST') {
     if (user.role !== 'admin') {
       return sendJson(res, 403, { error: 'Only the channel owner can post here.' });
     }
-    const rl = rateLimiter.allow(`msg:${user.id}`, 45, 60_000);
-    if (!rl.ok) return sendJson(res, 429, { error: 'Sending too fast. Slow down a moment.' });
+    const ipRl = rateLimiter.allow(`msg-ip:${ip}`, 60, 60_000);
+    if (!ipRl.ok) {
+      return sendRateLimited(res, ipRl.retryAfterMs, 'Sending too fast. Slow down a moment.');
+    }
+    const userRl = rateLimiter.allow(`msg-user:${user.id}`, 45, 60_000);
+    if (!userRl.ok) {
+      return sendRateLimited(res, userRl.retryAfterMs, 'Sending too fast. Slow down a moment.');
+    }
 
     const body = await readJsonBody(req);
     const check = validateMessageBody(body.body);
@@ -450,13 +516,15 @@ async function handleApi(req, res, url) {
     const id = Number.parseInt(channelMsgMatch[1], 10);
     const deleted = db.deleteChannelMessage(id);
     if (!deleted) return sendJson(res, 404, { error: 'Post not found.' });
-    realtime.broadcastAll('channel:message:deleted', { id });
-    return sendJson(res, 200, { ok: true });
+    const lastMessage = db.getLatestChannelMessage();
+    realtime.broadcastAll('channel:message:deleted', { id, lastMessage });
+    return sendJson(res, 200, { ok: true, lastMessage });
   }
 
   if (pathname === '/api/channel/read' && method === 'POST') {
     const body = await readJsonBody(req);
     const lastReadMessageId = db.markChannelRead(user.id, body.messageId);
+    realtime.sendToUser(user.id, 'channel:read', { lastReadMessageId });
     return sendJson(res, 200, { lastReadMessageId });
   }
 
@@ -475,8 +543,9 @@ async function handleApi(req, res, url) {
     const beforeId = searchParams.get('before')
       ? Number.parseInt(searchParams.get('before'), 10)
       : null;
-    const messages = db.listDirectMessages(peerUserId, { beforeId });
-    return sendJson(res, 200, { messages });
+    const limit = searchParams.get('limit') || 100;
+    const page = db.listDirectMessages(peerUserId, { beforeId, limit });
+    return sendJson(res, 200, page);
   }
 
   if (dmMessagesMatch && method === 'POST') {
@@ -489,8 +558,14 @@ async function handleApi(req, res, url) {
       return sendJson(res, 404, { error: 'Conversation not found.' });
     }
 
-    const rl = rateLimiter.allow(`msg:${user.id}`, 45, 60_000);
-    if (!rl.ok) return sendJson(res, 429, { error: 'Sending too fast. Slow down a moment.' });
+    const ipRl = rateLimiter.allow(`msg-ip:${ip}`, 60, 60_000);
+    if (!ipRl.ok) {
+      return sendRateLimited(res, ipRl.retryAfterMs, 'Sending too fast. Slow down a moment.');
+    }
+    const userRl = rateLimiter.allow(`msg-user:${user.id}`, 45, 60_000);
+    if (!userRl.ok) {
+      return sendRateLimited(res, userRl.retryAfterMs, 'Sending too fast. Slow down a moment.');
+    }
 
     const body = await readJsonBody(req);
     const check = validateMessageBody(body.body);
@@ -525,21 +600,40 @@ async function handleApi(req, res, url) {
     const id = Number.parseInt(dmDeleteMatch[1], 10);
     const existing = db.getDirectMessageById(id);
     if (!existing) return sendJson(res, 404, { error: 'Message not found.' });
+    // Prevent non-admins from discovering or touching another user's conversation.
+    if (user.role !== 'admin' && existing.peerUserId !== user.id) {
+      return sendJson(res, 404, { error: 'Message not found.' });
+    }
     if (user.role !== 'admin' && existing.senderId !== user.id) {
       return sendJson(res, 403, { error: 'You can only delete your own messages.' });
     }
     db.deleteDirectMessage(id);
-    const payload = { id, peerUserId: existing.peerUserId };
-    realtime.sendToUser(existing.peerUserId, 'dm:message:deleted', payload);
-    realtime.sendToAdmins('dm:message:deleted', payload);
-    return sendJson(res, 200, { ok: true });
+    const owner = db.getOwnerUser();
+    const lastMessage = db.getLatestDirectMessage(existing.peerUserId);
+    const unreadForUser = db.getDirectUnreadCount(existing.peerUserId, existing.peerUserId);
+    const unreadForAdmin = owner
+      ? db.getDirectUnreadCount(existing.peerUserId, owner.id)
+      : 0;
+    realtime.sendToUser(existing.peerUserId, 'dm:message:deleted', {
+      id,
+      peerUserId: existing.peerUserId,
+      lastMessage,
+      unreadCount: unreadForUser,
+    });
+    realtime.sendToAdmins('dm:message:deleted', {
+      id,
+      peerUserId: existing.peerUserId,
+      lastMessage,
+      unreadCount: unreadForAdmin,
+    });
+    return sendJson(res, 200, { ok: true, lastMessage });
   }
 
   return sendJson(res, 404, { error: 'Not found.' });
 }
 
 const server = http.createServer(async (req, res) => {
-  setSecurityHeaders(res);
+  setSecurityHeaders(req, res);
   try {
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     if (url.pathname.startsWith('/api/')) {
@@ -562,8 +656,30 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+let shuttingDown = false;
+function gracefulShutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`\nReceived ${signal}, shutting down wolke(Abri) cleanly...`);
+  clearInterval(cleanupInterval);
+  realtime.closeAll();
+  server.close(() => {
+    db.close();
+    process.exit(0);
+  });
+  setTimeout(() => {
+    db.close();
+    process.exit(0);
+  }, 3000).unref();
+}
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+
 server.listen(config.port, config.host, () => {
-  console.log(`\nwolke(Abri) messenger running on http://${config.host}:${config.port}`);
+  const addr = server.address();
+  const actualPort = addr && typeof addr === 'object' ? addr.port : config.port;
+  console.log(`\nwolke(Abri) messenger running on http://${config.host}:${actualPort}`);
   console.log(`Local SQLite database: ${config.dbPath}`);
   const genPwd = db.getGeneratedAdminPassword();
   if (genPwd) {

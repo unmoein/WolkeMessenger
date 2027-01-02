@@ -1,22 +1,22 @@
 # wolke(Abri)
 
-A tiny, zero-dependency, cloud-themed text messenger designed to run on your own Ubuntu server and domain with **all data stored locally in SQLite**.
+A lightweight, zero-dependency, cloud-themed text messenger built for self-hosting on your own Ubuntu server and domain with **all data stored locally in SQLite**.
 
 ## Features
 
-- **Username & password auth** — users pick a username and password to sign up or log in. Passwords are hashed with `scrypt` + per-user random salt, and sessions use `HttpOnly` cookies stored as SHA-256 hashes in SQLite.
-- **Owner-only broadcast channel** — everyone can read updates in real time; only the owner (`admin`) can post, edit, delete, and rename the channel.
-- **Private 1-on-1 direct messages** — every user can message the owner privately; users cannot see each other or each other's messages.
-- **Text-only** — no photo or video uploads, keeping disk usage, bandwidth, and attack surface minimal.
-- **Real-time updates** — instant delivery, presence dots, unread badges, and read receipts (`✓` / `✓✓`) via Server-Sent Events (SSE).
-- **Active sessions** — users can view and revoke signed-in devices.
-- **Local database** — single SQLite file at `/opt/wolke-abri/data/messenger.db` (zero external database or cloud services required).
+- **Text-only messaging** — no photo, video, or file uploads, keeping disk usage, bandwidth, and attack surface minimal.
+- **Username & password authentication** — passwords hashed with non-blocking `scrypt` + per-user random salt, `HttpOnly` / `SameSite=Lax` session cookies stored as SHA-256 hashes in SQLite, plus an **Active Sessions** modal to view and revoke individual or all other signed-in devices.
+- **Owner-only broadcast channel** — everyone signed in can read updates in real time; only the owner (`admin`) can post, edit, delete, and edit channel name/description. Regular users see a read-only footer with a button to DM the owner.
+- **Strictly isolated 1-on-1 DMs with the owner** — regular users can only chat privately with the owner and can never see other users or access anyone else's messages (enforced on both API and real-time SSE streams). The owner gets a searchable list of all users and can reply or delete messages.
+- **Real-time UX** — instant delivery, presence dots, unread count badges, tab title counters, read receipts (`✓` / `✓✓`), history pagination, light/dark sky themes, and mobile responsiveness over Server-Sent Events (SSE).
+- **Security hygiene** — per-IP & per-user sliding-window rate limiting with `Retry-After`, same-origin CSRF checks, strict CSP & security headers, and `.env` configuration.
+- **Local SQLite database** — single local file at `./data/messenger.db` (`/opt/wolke-abri/data/messenger.db` on Ubuntu) using Node.js 22's built-in `node:sqlite`.
 
 ---
 
-## One-Command Ubuntu Server Install (Recommended)
+## One-Command Ubuntu Server Install
 
-Point your domain's DNS **`A` record** (e.g. `chat.yourdomain.com`) to your Ubuntu server's IPv4 address, SSH into your server, and run:
+Point your domain's DNS **`A` record** (e.g. `chat.yourdomain.com`) to your Ubuntu server's IPv4 address, SSH in, and run:
 
 ```bash
 git clone https://github.com/unmoein/WolkeMessenger.git
@@ -24,15 +24,14 @@ cd WolkeMessenger
 sudo bash install-ubuntu.sh
 ```
 
-The installer asks for your domain, Let's Encrypt email, owner username/password, and channel name, then automatically:
+The interactive installer prompts for your domain, Let's Encrypt email, owner username/password, and channel name, then automatically:
 1. Installs **Node.js 22**, **SQLite**, **Nginx**, and **Certbot**.
-2. Creates the `wolke` system user and installs the app into `/opt/wolke-abri`.
-3. Generates `/opt/wolke-abri/.env` with locked-down permissions (`chmod 600`).
-4. Installs and starts the `wolke-abri` `systemd` service (auto-restarts on crashes and reboots).
-5. Configures **Nginx** + **Certbot** so your site is served live over **HTTPS on port 443** (`https://chat.yourdomain.com`) with automatic SSL renewal and unbuffered real-time SSE streaming.
+2. Creates a dedicated non-root `wolke` system user and installs the app into `/opt/wolke-abri`.
+3. Writes `/opt/wolke-abri/.env` (`chmod 600`) and locks down `/opt/wolke-abri/data` (`chmod 700`).
+4. Installs and starts a hardened `systemd` service (`wolke-abri`).
+5. Configures **Nginx** (unbuffered SSE proxying), **UFW** firewall rules, and **Certbot** so the app is live over **HTTPS on port 443** with automatic certificate renewal (`certbot.timer`).
 
-### Updating later
-Pull the latest code and re-run the installer — it preserves your local SQLite database and asks if you want to keep your `.env`:
+### Updating safely (preserves database, `.env`, and SSL)
 
 ```bash
 cd WolkeMessenger
@@ -40,23 +39,33 @@ git pull
 sudo bash install-ubuntu.sh
 ```
 
-### Useful commands on Ubuntu
+### Logs, service control & SQLite backups
+
 ```bash
-# View live logs
+# Check service status
+sudo systemctl status wolke-abri
+
+# Follow live logs
 sudo journalctl -u wolke-abri -f
 
-# Restart the app
+# Restart the service
 sudo systemctl restart wolke-abri
 
-# Live backup of your SQLite database (safe while running)
+# Live hot backup of SQLite (safe while the app is running)
 sudo sqlite3 /opt/wolke-abri/data/messenger.db ".backup '/var/backups/wolke-abri-$(date +%F).db'"
+
+# Restore from a backup (stop service first, restore, fix ownership, start)
+sudo systemctl stop wolke-abri
+sudo cp /var/backups/wolke-abri-YYYY-MM-DD.db /opt/wolke-abri/data/messenger.db
+sudo chown wolke:wolke /opt/wolke-abri/data/messenger.db
+sudo systemctl start wolke-abri
 ```
 
 ---
 
-## Local development (Node.js 22+)
+## Local Development & Tests (Node.js 22+)
 
-Zero `npm install` needed — uses Node.js 22 built-in `node:sqlite`, `node:http`, and `node:crypto`.
+Zero `npm install` needed — uses Node.js 22 built-ins (`node:sqlite`, `node:http`, `node:crypto`, `node:test`).
 
 ```bash
 cp .env.example .env
@@ -65,6 +74,12 @@ npm start
 ```
 
 Open `http://127.0.0.1:3000`.
+
+Run the automated test suite:
+
+```bash
+npm test
+```
 
 ## Docker (optional)
 

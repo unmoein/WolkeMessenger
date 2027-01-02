@@ -1,4 +1,4 @@
-# wolke(Abri)
+# Wolke
 
 A lightweight, zero-dependency, cloud-themed text messenger built for self-hosting on your own Ubuntu server and domain with **all data stored locally in SQLite**.
 

@@ -1,5 +1,5 @@
 [Unit]
-Description=wolke(Abri) Private Cloud Messenger
+Description=Wolke Private Cloud Messenger
 After=network-online.target
 Wants=network-online.target
 

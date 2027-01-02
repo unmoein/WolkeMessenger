@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # ==============================================================================
-# wolke(Abri) — One-command Ubuntu Server Installer (Node 22 + systemd + Nginx + Certbot)
+# Wolke — One-command Ubuntu Server Installer (Node 22 + systemd + Nginx + Certbot)
 #
 # Usage:
 #   sudo bash install-ubuntu.sh
@@ -26,7 +26,7 @@ YELLOW='\033[1;33m'
 RED='\033[1;31m'
 NC='\033[0m'
 
-info()  { echo -e "${BLUE}[wolke(Abri)]${NC} $*"; }
+info()  { echo -e "${BLUE}[Wolke]${NC} $*"; }
 ok()    { echo -e "${GREEN}[OK]${NC} $*"; }
 warn()  { echo -e "${YELLOW}[WARN]${NC} $*"; }
 error() { echo -e "${RED}[ERROR]${NC} $*" >&2; }
@@ -44,7 +44,7 @@ fi
 
 echo ""
 echo -e "${BLUE}=================================================${NC}"
-echo -e "${BLUE}   wolke(Abri) — Ubuntu Server Installer${NC}"
+echo -e "${BLUE}   Wolke — Ubuntu Server Installer${NC}"
 echo -e "${BLUE}=================================================${NC}"
 echo ""
 
@@ -69,7 +69,7 @@ DOMAIN=""
 SSL_EMAIL=""
 ADMIN_USERNAME="owner"
 ADMIN_PASSWORD=""
-CHANNEL_NAME="wolke(Abri) Channel"
+CHANNEL_NAME="Wolke Channel"
 CHANNEL_DESC="Announcements and updates from the owner."
 INTERNAL_PORT="3000"
 GENERATED_PASSWORD=false
@@ -134,8 +134,8 @@ if [[ "${REWRITE_ENV}" == "true" ]]; then
     fi
   done
 
-  read -rp "Channel name [wolke(Abri) Channel]: " INPUT_CH
-  CHANNEL_NAME="${INPUT_CH:-wolke(Abri) Channel}"
+  read -rp "Channel name [Wolke Channel]: " INPUT_CH
+  CHANNEL_NAME="${INPUT_CH:-Wolke Channel}"
 
   read -rp "Channel description [Announcements and updates from the owner.]: " INPUT_DESC
   CHANNEL_DESC="${INPUT_DESC:-Announcements and updates from the owner.}"
@@ -270,7 +270,7 @@ fi
 
 cat > "/etc/systemd/system/${SERVICE_NAME}.service" <<EOF
 [Unit]
-Description=wolke(Abri) Private Cloud Messenger
+Description=Wolke Private Cloud Messenger
 After=network-online.target
 Wants=network-online.target
 
@@ -315,7 +315,7 @@ for _ in {1..20}; do
 done
 
 if [[ "${HEALTH_OK}" == "true" ]]; then
-  ok "wolke(Abri) is running on 127.0.0.1:${INTERNAL_PORT}!"
+  ok "Wolke is running on 127.0.0.1:${INTERNAL_PORT}!"
 else
   error "Service failed health check. Recent logs:"
   journalctl -u "${SERVICE_NAME}" -n 25 --no-pager
@@ -412,7 +412,7 @@ fi
 # ------------------------------------------------------------------------------
 echo ""
 echo -e "${GREEN}=================================================${NC}"
-echo -e "${GREEN}   wolke(Abri) installation complete!${NC}"
+echo -e "${GREEN}   Wolke installation complete!${NC}"
 echo -e "${GREEN}=================================================${NC}"
 echo ""
 if [[ "${HTTPS_OK}" == "true" ]]; then

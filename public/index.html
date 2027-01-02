@@ -2,11 +2,14 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>wolke(Abri) — Private Cloud Messenger</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#b8e0ff" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Wolke" />
+    <title>Wolke — Private Cloud Messenger</title>
     <meta
       name="description"
-      content="wolke(Abri) — A lightweight, self-hosted text messenger with username and password sign-in, direct messages to the owner, and an owner-only broadcast channel."
+      content="Wolke — A lightweight, private cloud text messenger with direct messages and a broadcast channel."
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -14,11 +17,12 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Nunito:wght@700;800;900&display=swap"
       rel="stylesheet"
     />
-    <link rel="icon" type="image/webp" href="/mascot.webp?v=4" />
-    <link rel="stylesheet" href="/styles.css?v=4" />
+    <link rel="icon" type="image/webp" href="/mascot.webp?v=5" />
+    <link rel="apple-touch-icon" href="/mascot.webp?v=5" />
+    <link rel="stylesheet" href="/styles.css?v=5" />
   </head>
   <body>
-    <!-- Ambient drifting cloud backdrop matching the wolke(Abri) palette -->
+    <!-- Ambient drifting cloud backdrop matching the Wolke palette -->
     <div class="sky-backdrop" aria-hidden="true">
       <div class="sky-glow sky-glow-1"></div>
       <div class="sky-glow sky-glow-2"></div>
@@ -39,9 +43,9 @@
     <!-- Loading screen -->
     <div id="loading-screen" class="loading-screen">
       <div class="cloud-loader" aria-hidden="true">
-        <img src="/mascot.webp?v=4" alt="" width="76" height="76" />
+        <img src="/mascot.webp?v=5" alt="" width="76" height="76" />
       </div>
-      <p>Connecting to wolke(Abri)…</p>
+      <p>Connecting to Wolke…</p>
     </div>
 
     <!-- Auth View -->
@@ -61,9 +65,9 @@
       <section class="auth-card" aria-labelledby="auth-title">
         <div class="auth-brand">
           <div class="mascot-badge">
-            <img src="/mascot.webp?v=4" alt="wolke(Abri) cloud mascot" width="76" height="76" />
+            <img src="/mascot.webp?v=5" alt="Wolke cloud mascot" width="76" height="76" />
           </div>
-          <h1 id="auth-title">wolke<span class="brand-paren">(Abri)</span></h1>
+          <h1 id="auth-title">Wolke</h1>
           <p class="auth-subtitle">Lightweight private text messaging.</p>
         </div>
 
@@ -80,6 +84,10 @@
               name="username"
               type="text"
               autocomplete="username"
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck="false"
+              enterkeyhint="next"
               placeholder="e.g. alex"
               minlength="3"
               maxlength="24"
@@ -96,6 +104,7 @@
                 name="password"
                 type="password"
                 autocomplete="current-password"
+                enterkeyhint="done"
                 placeholder="At least 6 characters"
                 minlength="6"
                 maxlength="128"
@@ -116,14 +125,6 @@
             Sign in
           </button>
         </form>
-
-        <div class="auth-footnote">
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
-            <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-          </svg>
-          <span>Stored locally in this server’s SQLite database.</span>
-        </div>
       </section>
     </main>
 
@@ -134,9 +135,9 @@
         <header class="sidebar-header">
           <div class="sidebar-brand">
             <div class="mascot-sm" aria-hidden="true">
-              <img src="/mascot.webp?v=4" alt="" width="34" height="34" />
+              <img src="/mascot.webp?v=5" alt="" width="34" height="34" />
             </div>
-            <span class="sidebar-title">wolke<span class="brand-paren">(Abri)</span></span>
+            <span class="sidebar-title">Wolke</span>
           </div>
           <div class="sidebar-actions">
             <button type="button" id="app-theme-toggle" class="icon-btn" aria-label="Toggle sky theme" title="Switch light/dark sky">
@@ -330,6 +331,6 @@
     <!-- Subtle toast notifications -->
     <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-    <script src="/app.js?v=4"></script>
+    <script src="/app.js?v=5"></script>
   </body>
 </html>

@@ -1,7 +1,7 @@
 {
   "name": "wolke-abri",
   "version": "1.0.0",
-  "description": "wolke(Abri) — Lightweight self-hosted text messenger with local SQLite database, username/password auth, direct messages to the owner, and an owner-only broadcast channel.",
+  "description": "Wolke — Lightweight self-hosted text messenger with local SQLite database, username/password auth, direct messages to the owner, and an owner-only broadcast channel.",
   "private": true,
   "type": "commonjs",
   "main": "server.js",

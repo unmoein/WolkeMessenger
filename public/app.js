@@ -13,7 +13,7 @@
   };
 
   const MAX_MESSAGE_LENGTH = 4000;
-  const BASE_TITLE = 'wolke(Abri) — Private Cloud Messenger';
+  const BASE_TITLE = 'Wolke — Private Cloud Messenger';
 
   const state = {
     authMode: 'login',
@@ -33,6 +33,8 @@
     onlineSet: new Set(),
     pendingDeleteKey: null,
     pendingDeleteTimer: null,
+    selectedActionMsgKey: null,
+    mobileHistoryPushed: false,
     lastSessionProbeAt: 0,
     renderedMsgViewKey: '',
     renderedMsgIds: new Set(),
@@ -42,6 +44,7 @@
     loadingScreen: document.getElementById('loading-screen'),
     authView: document.getElementById('auth-view'),
     appView: document.getElementById('app-view'),
+    chatPane: document.getElementById('chat-pane'),
     authThemeToggle: document.getElementById('auth-theme-toggle'),
     appThemeToggle: document.getElementById('app-theme-toggle'),
     tabLogin: document.getElementById('tab-login'),
@@ -110,6 +113,10 @@
     } else {
       document.documentElement.removeAttribute('data-theme');
     }
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', theme === 'dark' ? '#07152e' : '#b8e0ff');
+    }
     try {
       localStorage.setItem('wolke_abri_theme', theme);
     } catch {
@@ -142,6 +149,59 @@
     return window.matchMedia && window.matchMedia('(max-width: 780px)').matches;
   }
 
+  function isTouchDevice() {
+    return window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+  }
+
+  function initMobileViewport() {
+    const syncViewportHeight = () => {
+      if (window.visualViewport) {
+        const h = Math.round(window.visualViewport.height);
+        document.documentElement.style.setProperty('--app-height', `${h}px`);
+        if (window.scrollY !== 0) {
+          window.scrollTo(0, 0);
+        }
+        if (state.user && isNearBottom()) {
+          scrollToBottom(true);
+        }
+      }
+    };
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', syncViewportHeight);
+      window.visualViewport.addEventListener('scroll', syncViewportHeight);
+      syncViewportHeight();
+    }
+  }
+
+  function openMobileChatPane() {
+    const alreadyOpen = els.appView.classList.contains('mobile-chat-open');
+    els.appView.classList.add('mobile-chat-open');
+    if (isMobileViewport() && !alreadyOpen && !state.mobileHistoryPushed) {
+      try {
+        history.pushState({ wolkePane: 'chat' }, '');
+        state.mobileHistoryPushed = true;
+      } catch {
+        // ignore history errors
+      }
+    }
+  }
+
+  function closeMobileChatPane(fromPopState = false) {
+    state.selectedActionMsgKey = null;
+    clearPendingDelete();
+    els.appView.classList.remove('mobile-chat-open');
+    if (fromPopState) {
+      state.mobileHistoryPushed = false;
+    } else if (state.mobileHistoryPushed) {
+      state.mobileHistoryPushed = false;
+      try {
+        history.back();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   function isConversationVisible() {
     if (!state.user || document.hidden) return false;
     if (isMobileViewport() && !els.appView.classList.contains('mobile-chat-open')) {
@@ -159,7 +219,7 @@
     for (const t of state.threads) {
       total += t.unreadCount || 0;
     }
-    document.title = total > 0 ? `(${total}) wolke(Abri)` : BASE_TITLE;
+    document.title = total > 0 ? `(${total}) Wolke` : BASE_TITLE;
   }
 
   function toast(message) {
@@ -331,6 +391,8 @@
   function showAuthView() {
     closeRealtime();
     clearPendingDelete();
+    state.selectedActionMsgKey = null;
+    state.mobileHistoryPushed = false;
     state.user = null;
     state.channelMessages = [];
     state.channelHasMore = false;
@@ -344,7 +406,7 @@
     els.appView.classList.remove('mobile-chat-open');
     els.authView.classList.remove('hidden');
     els.authPassword.value = '';
-    els.authUsername.focus();
+    if (!isMobileViewport()) els.authUsername.focus();
   }
 
   async function handleAuthSubmit(e) {
@@ -890,8 +952,9 @@
   async function selectChannel(openMobilePane = true) {
     cancelEdit(false);
     clearPendingDelete();
+    state.selectedActionMsgKey = null;
     state.activeView = { type: 'channel' };
-    if (openMobilePane) els.appView.classList.add('mobile-chat-open');
+    if (openMobilePane) openMobileChatPane();
     renderSidebar();
     renderHeader();
     renderComposerState();
@@ -913,8 +976,9 @@
   async function selectDm(peerUserId, openMobilePane = true) {
     cancelEdit(false);
     clearPendingDelete();
+    state.selectedActionMsgKey = null;
     state.activeView = { type: 'dm', peerUserId };
-    if (openMobilePane) els.appView.classList.add('mobile-chat-open');
+    if (openMobilePane) openMobileChatPane();
     renderSidebar();
     renderHeader();
     renderComposerState();
@@ -1141,6 +1205,10 @@
 
       const deleteKey = `${isChannel ? 'ch' : 'dm'}:${msg.id}`;
       const isConfirming = state.pendingDeleteKey === deleteKey;
+      const isActionsOpen = state.selectedActionMsgKey === deleteKey || isConfirming;
+      if (isActionsOpen && (canEdit || canDelete)) {
+        row.classList.add('actions-open');
+      }
 
       const actionsEl = document.createElement('div');
       actionsEl.className = `msg-actions${isConfirming ? ' confirming' : ''}`;
@@ -1153,7 +1221,14 @@
         editBtn.appendChild(
           createSvg(['M12 20h9', 'M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z'], 13)
         );
-        editBtn.addEventListener('click', () => startEdit(msg));
+        const editLbl = document.createElement('span');
+        editLbl.className = 'msg-action-label';
+        editLbl.textContent = 'Edit';
+        editBtn.appendChild(editLbl);
+        editBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          startEdit(msg);
+        });
         actionsEl.appendChild(editBtn);
       }
       if (canDelete) {
@@ -1174,13 +1249,33 @@
               13
             )
           );
+          const delLbl = document.createElement('span');
+          delLbl.className = 'msg-action-label';
+          delLbl.textContent = 'Delete';
+          delBtn.appendChild(delLbl);
         }
-        delBtn.addEventListener('click', () => requestDeleteMessage(msg, isChannel));
+        delBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          requestDeleteMessage(msg, isChannel);
+        });
         actionsEl.appendChild(delBtn);
       }
 
       const bubble = document.createElement('div');
       bubble.className = 'msg-bubble';
+      if (canEdit || canDelete) {
+        bubble.addEventListener('click', () => {
+          if (!isMobileViewport()) return;
+          if (state.selectedActionMsgKey === deleteKey) {
+            state.selectedActionMsgKey = null;
+            clearPendingDelete();
+          } else {
+            clearPendingDelete();
+            state.selectedActionMsgKey = deleteKey;
+          }
+          renderMessages();
+        });
+      }
 
       if (isChannel) {
         const author = document.createElement('div');
@@ -1235,11 +1330,13 @@
 
   function startEdit(msg) {
     clearPendingDelete();
+    state.selectedActionMsgKey = null;
     state.editingChannelMsg = msg;
     els.editBar.classList.remove('hidden');
     els.editBarPreview.textContent = msg.body;
     els.composerInput.value = msg.body;
     autoResizeComposer();
+    renderMessages();
     renderComposerState();
     els.composerInput.focus();
   }
@@ -1270,6 +1367,7 @@
       return;
     }
     clearPendingDelete();
+    state.selectedActionMsgKey = null;
     deleteMessage(msg, isChannel);
   }
 
@@ -1526,7 +1624,64 @@
     els.loadOlderBtn.addEventListener('click', loadOlderMessages);
 
     els.mobileBackBtn.addEventListener('click', () => {
-      els.appView.classList.remove('mobile-chat-open');
+      closeMobileChatPane(false);
+    });
+
+    window.addEventListener('popstate', () => {
+      if (!els.sessionsModal.classList.contains('hidden')) {
+        closeModal('sessions-modal');
+        return;
+      }
+      if (!els.channelModal.classList.contains('hidden')) {
+        closeModal('channel-modal');
+        return;
+      }
+      if (isMobileViewport() && els.appView.classList.contains('mobile-chat-open')) {
+        closeMobileChatPane(true);
+      }
+    });
+
+    // Edge swipe-right from the left edge of the chat pane returns to the chat list on phone
+    let swipeStartX = 0;
+    let swipeStartY = 0;
+    let swipeTracking = false;
+    els.chatPane.addEventListener(
+      'touchstart',
+      (e) => {
+        if (!isMobileViewport() || !els.appView.classList.contains('mobile-chat-open')) return;
+        if (e.touches.length !== 1) return;
+        const t = e.touches[0];
+        if (t.clientX <= 36) {
+          swipeStartX = t.clientX;
+          swipeStartY = t.clientY;
+          swipeTracking = true;
+        }
+      },
+      { passive: true }
+    );
+    els.chatPane.addEventListener(
+      'touchend',
+      (e) => {
+        if (!swipeTracking) return;
+        swipeTracking = false;
+        if (e.changedTouches.length !== 1) return;
+        const t = e.changedTouches[0];
+        const dx = t.clientX - swipeStartX;
+        const dy = Math.abs(t.clientY - swipeStartY);
+        if (dx > 70 && dy < 55) {
+          closeMobileChatPane(false);
+        }
+      },
+      { passive: true }
+    );
+
+    // Dismiss mobile tapped message actions when tapping outside a bubble
+    els.messagesScroll.addEventListener('click', (e) => {
+      if (!state.selectedActionMsgKey) return;
+      if (e.target.closest('.msg-bubble') || e.target.closest('.msg-actions')) return;
+      state.selectedActionMsgKey = null;
+      clearPendingDelete();
+      renderMessages();
     });
 
     els.jumpToDmBtn.addEventListener('click', () => {
@@ -1539,8 +1694,15 @@
 
     els.composerForm.addEventListener('submit', handleSend);
     els.composerInput.addEventListener('input', autoResizeComposer);
+    els.composerInput.addEventListener('focus', () => {
+      if (isMobileViewport()) {
+        setTimeout(() => {
+          if (isNearBottom()) scrollToBottom(true);
+        }, 260);
+      }
+    });
     els.composerInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey) {
+      if (e.key === 'Enter' && !e.shiftKey && !isTouchDevice()) {
         e.preventDefault();
         handleSend(e);
       } else if (e.key === 'Escape' && state.editingChannelMsg) {
@@ -1582,6 +1744,7 @@
 
   async function boot() {
     initTheme();
+    initMobileViewport();
     bindEvents();
     try {
       const data = await api('/api/bootstrap');

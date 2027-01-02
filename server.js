@@ -660,7 +660,7 @@ let shuttingDown = false;
 function gracefulShutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
-  console.log(`\nReceived ${signal}, shutting down wolke(Abri) cleanly...`);
+  console.log(`\nReceived ${signal}, shutting down Wolke cleanly...`);
   clearInterval(cleanupInterval);
   realtime.closeAll();
   server.close(() => {
@@ -679,7 +679,7 @@ process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 server.listen(config.port, config.host, () => {
   const addr = server.address();
   const actualPort = addr && typeof addr === 'object' ? addr.port : config.port;
-  console.log(`\nwolke(Abri) messenger running on http://${config.host}:${actualPort}`);
+  console.log(`\nWolke messenger running on http://${config.host}:${actualPort}`);
   console.log(`Local SQLite database: ${config.dbPath}`);
   const genPwd = db.getGeneratedAdminPassword();
   if (genPwd) {
